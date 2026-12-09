@@ -670,7 +670,7 @@ import {
   installWindowResponsivenessDiagnostics,
 } from './powerWakeDiagnostics';
 import { onPowerMonitorEvent } from './powerMonitorHub.js';
-import { installSleepAware } from './sleepAware.js';
+import { installSleepAware, resolveSleepAwareMode, subscribeSleepState } from './sleepAware.js';
 import {
   broadcastVoiceInputPowerState,
   installVoiceInputPowerRelease,
@@ -1058,6 +1058,7 @@ import {
   reconcileScheduledNetworkRecoveryWaits,
   snapshotPendingAutoResumesForQuit,
   notifyNetworkRecoveryConnectivityChange,
+  notifyNetworkRecoverySleepHeld,
   notifyNetworkRecoveryRemoteDeviceOnline,
   runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
@@ -10043,8 +10044,11 @@ app.on('ready', async () => {
   }
 
   const sleepAwareLog = createLogger('sleep-aware');
+  const sleepAwareMode = resolveSleepAwareMode(process.platform, process.env.XDT_SLEEP_AWARE_MODE);
+  sleepAwareLog.info('mode configured', { mode: sleepAwareMode });
   const stopSleepAware = installSleepAware({
     platform: process.platform,
+    mode: sleepAwareMode,
     subscribe: (event, listener) => onPowerMonitorEvent(event, listener),
     now: Date.now,
     getSystemIdleTime: () => powerMonitor.getSystemIdleTime(),
@@ -10055,7 +10059,14 @@ app.on('ready', async () => {
     },
     log: (message, fields) => sleepAwareLog.info(message, fields),
   });
-  onQuit('sleep-aware', stopSleepAware, 'sync');
+  const stopSleepWake = subscribeSleepState(state => {
+    if (state === 'asleep') notifyNetworkRecoverySleepHeld();
+    if (state === 'awake' && sleepAwareMode === 'enforce') {
+      notifyNetworkRecoveryConnectivityChange('system-resume');
+      notifyGoalConnectivityRecovered();
+    }
+  });
+  onQuit('sleep-aware', () => { stopSleepWake(); stopSleepAware(); }, 'sync');
 
   configureRsbBrowserWebAuthn();
 
